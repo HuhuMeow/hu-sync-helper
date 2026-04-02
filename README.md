@@ -28,6 +28,13 @@
 
 目前你可以通过 Rust 的包管理器 `cargo` 直接从源码安装：
 
+如果没装 `cargo` , 可以执行
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+# 上面指令执行完后记得重启终端
+rustup update
+```
+
 ```bash
 # 克隆仓库
 git clone https://github.com/HuhuMeow/hu-sync-helper.git
