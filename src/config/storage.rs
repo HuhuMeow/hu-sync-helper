@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+const MAX_SERVERS: usize = 5;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerConfig {
     pub username: String,
@@ -53,13 +55,15 @@ impl ConfigStore {
             .with_context(|| "Failed to parse config file")?;
         let mut servers = config.servers;
         servers.sort_by(|a, b| b.last_used.cmp(&a.last_used));
+        servers.truncate(MAX_SERVERS);
         Ok(servers)
     }
 
     pub fn save(&self, servers: &[ServerConfig]) -> Result<()> {
-        let config = ConfigFile {
-            servers: servers.to_vec(),
-        };
+        let mut sorted = servers.to_vec();
+        sorted.sort_by(|a, b| b.last_used.cmp(&a.last_used));
+        sorted.truncate(MAX_SERVERS);
+        let config = ConfigFile { servers: sorted };
         let content = serde_json::to_string_pretty(&config)
             .context("Failed to serialize config")?;
         fs::write(&self.path, content)
@@ -70,7 +74,6 @@ impl ConfigStore {
     pub fn add_or_update(&self, username: &str, host: &str, port: u16) -> Result<ServerConfig> {
         let mut servers = self.load()?;
 
-        // Update existing or add new
         let now = Utc::now();
         if let Some(existing) = servers.iter_mut().find(|s| {
             s.username == username && s.host == host && s.port == port

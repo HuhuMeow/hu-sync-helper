@@ -151,15 +151,32 @@ fn verify_single_file(direction: &TransferDirection, runner: &SshRunner) -> Resu
 }
 
 fn verify_directory(direction: &TransferDirection, runner: &SshRunner) -> Result<()> {
+    // For directory transfers, the source item (e.g. "src/") is placed *inside*
+    // the destination folder.  We must verify the specific sub-path, not the
+    // entire destination root.
     let (local_stats, remote_stats) = match direction {
         TransferDirection::Upload { local_paths, remote_dest } => {
-            let local = local_dir_stats(&local_paths[0])?;
-            let remote = remote_dir_stats(runner, remote_dest)?;
+            let src = &local_paths[0];
+            let name = Path::new(src)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let actual_remote = format!("{}/{}", remote_dest.trim_end_matches('/'), name);
+
+            let local = local_dir_stats(src)?;
+            let remote = remote_dir_stats(runner, &actual_remote)?;
             (local, remote)
         }
         TransferDirection::Download { remote_paths, local_dest } => {
-            let remote = remote_dir_stats(runner, &remote_paths[0])?;
-            let local = local_dir_stats(local_dest)?;
+            let src = &remote_paths[0];
+            let name = Path::new(src)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let actual_local = format!("{}/{}", local_dest.trim_end_matches('/'), name);
+
+            let remote = remote_dir_stats(runner, src)?;
+            let local = local_dir_stats(&actual_local)?;
             (local, remote)
         }
     };

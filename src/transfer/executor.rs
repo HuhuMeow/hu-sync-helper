@@ -8,7 +8,6 @@ use crate::transfer::direction::TransferDirection;
 use crate::transfer::router::TransferMethod;
 use crate::utils::{shell_escape_remote, shell_escape_local};
 
-/// Apply askpass env vars to a non-SSH command (scp, rsync) that needs SSH auth.
 fn apply_askpass_env(cmd: &mut Command, askpass: &AskpassHelper) {
     askpass.apply_env(cmd);
 }
@@ -24,71 +23,30 @@ pub fn build_command_display(
 
     match (direction, method) {
         (TransferDirection::Upload { local_paths, remote_dest }, TransferMethod::Scp) => {
-            format!(
-                "scp -P {} {} {}:{}",
-                port,
-                &local_paths[0],
-                target,
-                remote_dest,
-            )
+            format!("scp -P {} {} {}:{}", port, &local_paths[0], target, remote_dest)
         }
         (TransferDirection::Download { remote_paths, local_dest }, TransferMethod::Scp) => {
-            format!(
-                "scp -P {} {}:{} {}",
-                port,
-                target,
-                &remote_paths[0],
-                local_dest,
-            )
+            format!("scp -P {} {}:{} {}", port, target, &remote_paths[0], local_dest)
         }
         (TransferDirection::Upload { local_paths, remote_dest }, TransferMethod::Rsync) => {
             let srcs = local_paths.join(" ");
-            format!(
-                "rsync -avz --progress -e \"ssh -p {}\" {} {}:{}",
-                port, srcs, target, remote_dest,
-            )
+            format!("rsync -avz --progress -e \"ssh -p {}\" {} {}:{}", port, srcs, target, remote_dest)
         }
         (TransferDirection::Download { remote_paths, local_dest }, TransferMethod::Rsync) => {
-            let srcs: Vec<String> = remote_paths
-                .iter()
-                .map(|p| format!("{}:{}", target, p))
-                .collect();
-            format!(
-                "rsync -avz --progress -e \"ssh -p {}\" {} {}",
-                port,
-                srcs.join(" "),
-                local_dest,
-            )
+            let srcs: Vec<String> = remote_paths.iter().map(|p| format!("{}:{}", target, p)).collect();
+            format!("rsync -avz --progress -e \"ssh -p {}\" {} {}", port, srcs.join(" "), local_dest)
         }
         (TransferDirection::Upload { local_paths, remote_dest }, TransferMethod::TarSsh) => {
             let src = &local_paths[0];
-            let parent = Path::new(src)
-                .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| ".".to_string());
-            let name = Path::new(src)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| src.clone());
-            format!(
-                "tar cf - -C {} {} | ssh -p {} {} \"tar xf - -C {}\"",
-                parent, name, port, target, remote_dest,
-            )
+            let parent = Path::new(src).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| ".".to_string());
+            let name = Path::new(src).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| src.clone());
+            format!("tar cf - -C {} {} | ssh -p {} {} \"tar xf - -C {}\"", parent, name, port, target, remote_dest)
         }
         (TransferDirection::Download { remote_paths, local_dest }, TransferMethod::TarSsh) => {
             let src = &remote_paths[0];
-            let parent = Path::new(src)
-                .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| ".".to_string());
-            let name = Path::new(src)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| src.clone());
-            format!(
-                "ssh -p {} {} \"tar cf - -C {} {}\" | tar xf - -C {}",
-                port, target, parent, name, local_dest,
-            )
+            let parent = Path::new(src).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| ".".to_string());
+            let name = Path::new(src).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| src.clone());
+            format!("ssh -p {} {} \"tar cf - -C {} {}\" | tar xf - -C {}", port, target, parent, name, local_dest)
         }
     }
 }
@@ -107,6 +65,7 @@ pub fn execute_transfer(
         (TransferDirection::Upload { local_paths, remote_dest }, TransferMethod::Scp) => {
             let mut cmd = Command::new("scp");
             apply_askpass_env(&mut cmd, askpass);
+            askpass.apply_control_args(&mut cmd);
             cmd.arg("-P").arg(&port);
             cmd.arg(&local_paths[0]);
             cmd.arg(format!("{}:{}", target, shell_escape_remote(remote_dest)));
@@ -115,6 +74,7 @@ pub fn execute_transfer(
         (TransferDirection::Download { remote_paths, local_dest }, TransferMethod::Scp) => {
             let mut cmd = Command::new("scp");
             apply_askpass_env(&mut cmd, askpass);
+            askpass.apply_control_args(&mut cmd);
             cmd.arg("-P").arg(&port);
             cmd.arg(format!("{}:{}", target, shell_escape_remote(&remote_paths[0])));
             cmd.arg(local_dest);
@@ -124,7 +84,8 @@ pub fn execute_transfer(
             let mut cmd = Command::new("rsync");
             apply_askpass_env(&mut cmd, askpass);
             cmd.arg("-avz").arg("--progress");
-            cmd.arg("-e").arg(format!("ssh -p {}", server.port));
+            let ssh_cmd = format!("ssh -p {}{}", server.port, askpass.control_opts_str());
+            cmd.arg("-e").arg(&ssh_cmd);
             for p in local_paths {
                 cmd.arg(p);
             }
@@ -135,7 +96,8 @@ pub fn execute_transfer(
             let mut cmd = Command::new("rsync");
             apply_askpass_env(&mut cmd, askpass);
             cmd.arg("-avz").arg("--progress");
-            cmd.arg("-e").arg(format!("ssh -p {}", server.port));
+            let ssh_cmd = format!("ssh -p {}{}", server.port, askpass.control_opts_str());
+            cmd.arg("-e").arg(&ssh_cmd);
             for p in remote_paths {
                 cmd.arg(format!("{}:{}", target, shell_escape_remote(p)));
             }
@@ -144,52 +106,32 @@ pub fn execute_transfer(
         }
         (TransferDirection::Upload { local_paths, remote_dest }, TransferMethod::TarSsh) => {
             let src = &local_paths[0];
-            let parent = Path::new(src)
-                .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| ".".to_string());
-            let name = Path::new(src)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| src.clone());
-
+            let parent = Path::new(src).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| ".".to_string());
+            let name = Path::new(src).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| src.clone());
+            let ctl = askpass.control_opts_str();
             let pipeline = format!(
-                "tar cf - -C {} {} | ssh -p {} {} \"tar xf - -C {}\"",
-                shell_escape_local(&parent),
-                shell_escape_local(&name),
-                server.port,
-                target,
-                shell_escape_remote(remote_dest),
+                "tar cf - -C {} {} | ssh{} -p {} {} \"tar xf - -C {}\"",
+                shell_escape_local(&parent), shell_escape_local(&name),
+                ctl, server.port, target, shell_escape_remote(remote_dest),
             );
-
             run_piped_command(&pipeline, askpass)
         }
         (TransferDirection::Download { remote_paths, local_dest }, TransferMethod::TarSsh) => {
             let src = &remote_paths[0];
-            let parent = Path::new(src)
-                .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| ".".to_string());
-            let name = Path::new(src)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| src.clone());
-
+            let parent = Path::new(src).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_else(|| ".".to_string());
+            let name = Path::new(src).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| src.clone());
+            let ctl = askpass.control_opts_str();
             let pipeline = format!(
-                "ssh -p {} {} \"tar cf - -C {} {}\" | tar xf - -C {}",
-                server.port,
-                target,
-                shell_escape_remote(&parent),
-                shell_escape_remote(&name),
+                "ssh{} -p {} {} \"tar cf - -C {} {}\" | tar xf - -C {}",
+                ctl, server.port, target,
+                shell_escape_remote(&parent), shell_escape_remote(&name),
                 shell_escape_local(local_dest),
             );
-
             run_piped_command(&pipeline, askpass)
         }
     }
 }
 
-/// Run a command with inherited stdio and check the exit status.
 fn run_inherited(mut cmd: Command, name: &str) -> Result<()> {
     cmd.stdin(Stdio::inherit());
     cmd.stdout(Stdio::inherit());
@@ -202,9 +144,6 @@ fn run_inherited(mut cmd: Command, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Run a piped command through the appropriate shell.
-/// On Unix: sh -c
-/// On Windows: powershell -Command
 fn run_piped_command(pipeline: &str, askpass: &AskpassHelper) -> Result<()> {
     #[cfg(unix)]
     let mut cmd = {

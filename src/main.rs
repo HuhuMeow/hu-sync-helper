@@ -43,127 +43,101 @@ fn run() -> Result<()> {
     // Step 1: Check local yazi
     checks::check_local_yazi()?;
 
-    // Step 2: Server selection
     let config_store = config::ConfigStore::new()?;
-    let server = ui::select_server(&config_store)?;
-    println!("Selected server: {}", style(server.display_string()).cyan());
 
-    // Step 3a: Collect password & create askpass helper
-    let password = ui::prompt_password()?;
-    let askpass = AskpassHelper::new(&password)?;
+    // Steps 2-3: Server selection + auth in a retry loop
+    let (server, mut askpass) = loop {
+        // Step 2: Server selection
+        let server = ui::select_server(&config_store)?;
+        println!("Selected server: {}", style(server.display_string()).cyan());
 
-    // Register Ctrl+C handler to clean up askpass file
+        // Step 3a: Collect password
+        let password = ui::prompt_password()?;
+        let askpass = AskpassHelper::new(&password)?;
+
+        // Step 3c: Test connection
+        match ssh::test_connection(&server, &askpass) {
+            Ok(()) => break (server, askpass),
+            Err(e) => {
+                eprintln!("{}", style(format!("{:#}", e)).red());
+                println!("Returning to server selection...");
+                println!();
+                continue;
+            }
+        }
+    };
+
+    // Enable SSH connection multiplexing (single connection reused for all commands)
+    askpass.enable_multiplexing(&server);
+
+    // Register Ctrl+C handler to clean up askpass + control socket
     let askpass_path = askpass.path.clone();
+    let control_path = askpass.control_path().cloned();
     let cleanup_done = Arc::new(Mutex::new(false));
     let cleanup_done_clone = cleanup_done.clone();
     ctrlc::set_handler(move || {
         let mut done = cleanup_done_clone.lock().unwrap();
         if !*done {
             let _ = std::fs::remove_file(&askpass_path);
+            if let Some(ref cp) = control_path {
+                let _ = std::fs::remove_file(cp);
+            }
             *done = true;
         }
         std::process::exit(130);
     })?;
 
-    // Step 3c: Test connection
-    ssh::test_connection(&server, &askpass)?;
-
     // Step 4: Check remote yazi
     checks::check_remote_yazi(&server, &askpass)?;
 
-    // Step 5 & 6: File selection and direction determination (loop if needed)
-    let direction = loop {
-        // Step 5a: Local selection
-        println!();
-        println!("{}", style("--- Local File Selection ---").bold());
-        let local_paths = selection::select_local_files()?;
-        println!(
-            "Selected {} local item(s).",
-            style(local_paths.len()).cyan()
-        );
-
-        // Step 5b: Remote selection
-        println!();
-        println!("{}", style("--- Remote File Selection ---").bold());
-        let remote_paths = selection::select_remote_files(&server, &askpass)?;
-        println!(
-            "Selected {} remote item(s).",
-            style(remote_paths.len()).cyan()
-        );
-
-        // Step 6: Determine direction
-        match transfer::determine_direction(&local_paths, &remote_paths, &server, &askpass)? {
-            Some(dir) => break dir,
+    // Steps 5-8: Dashboard → Preview → Execute loop
+    let (direction, method, is_single_file) = loop {
+        // Step 5-6: File selection + direction via dashboard
+        let dir = match ui::run_dashboard(&server, &askpass)? {
+            Some(d) => d,
             None => {
-                println!("Let's re-select files...");
-                continue;
+                println!("Cancelled.");
+                return Ok(());
             }
-        }
-    };
+        };
 
-    // Step 7: Transfer preview
-    ui::show_preview(&direction, &server);
-
-    let proceed = dialoguer::Confirm::new()
-        .with_prompt("Proceed with transfer?")
-        .default(true)
-        .interact()
-        .unwrap_or(false);
-
-    if !proceed {
-        println!("Transfer cancelled.");
-        return Ok(());
-    }
-
-    // Step 8: Determine transfer method and execute
-    let is_single_file = match &direction {
-        transfer::TransferDirection::Upload { local_paths, .. } => {
-            transfer::router::is_single_local_file(local_paths)
-        }
-        transfer::TransferDirection::Download { remote_paths, .. } => {
-            // For remote, check via SSH
-            if remote_paths.len() == 1 {
-                let runner = ssh::SshRunner::new(&server, &askpass);
-                let cmd = format!(
-                    "test -f {} && echo FILE || echo DIR",
-                    utils::shell_escape_remote(&remote_paths[0])
-                );
-                let output = runner.run(&cmd, false, true)?;
-                output.stdout.trim() == "FILE"
-            } else {
-                false
+        // Compute transfer method and command before showing preview
+        let single = match &dir {
+            transfer::TransferDirection::Upload { local_paths, .. } => {
+                transfer::router::is_single_local_file(local_paths)
             }
+            transfer::TransferDirection::Download { remote_paths, .. } => {
+                if remote_paths.len() == 1 {
+                    let runner = ssh::SshRunner::new(&server, &askpass);
+                    let cmd = format!(
+                        "test -f {} && echo FILE || echo DIR",
+                        utils::shell_escape_remote(&remote_paths[0])
+                    );
+                    runner.run(&cmd, false, true)
+                        .map(|o| o.stdout.trim() == "FILE")
+                        .unwrap_or(false)
+                } else {
+                    false
+                }
+            }
+        };
+
+        let src_paths = match &dir {
+            transfer::TransferDirection::Upload { local_paths, .. } => local_paths,
+            transfer::TransferDirection::Download { remote_paths, .. } => remote_paths,
+        };
+        let meth = transfer::router::pick_method(src_paths, single);
+        let cmd_display =
+            transfer::executor::build_command_display(&dir, &meth, &server);
+
+        // Step 7: Transfer preview with Enter/Esc
+        match ui::show_preview(&dir, &server, &askpass, &meth.to_string(), &cmd_display)? {
+            ui::PreviewAction::Confirm => break (dir, meth, single),
+            ui::PreviewAction::Cancel => continue,
         }
     };
 
-    let src_paths = match &direction {
-        transfer::TransferDirection::Upload { local_paths, .. } => local_paths,
-        transfer::TransferDirection::Download { remote_paths, .. } => remote_paths,
-    };
-
-    let method = transfer::router::pick_method(src_paths, is_single_file);
-
-    // Show command preview
-    let cmd_display =
-        transfer::executor::build_command_display(&direction, &method, &server);
-    println!();
-    println!("Transfer method: {}", style(&method).cyan());
-    println!("Command to execute:");
-    println!("  {}", style(&cmd_display).dim());
-    println!();
-
-    let execute = dialoguer::Confirm::new()
-        .with_prompt("Execute?")
-        .default(true)
-        .interact()
-        .unwrap_or(false);
-
-    if !execute {
-        println!("Transfer cancelled.");
-        return Ok(());
-    }
-
-    // Execute
+    // Step 8: Execute transfer
     transfer::execute_transfer(&direction, &method, &server, &askpass)?;
 
     // Step 9: Verify
@@ -197,7 +171,6 @@ fn run() -> Result<()> {
     println!("  Method: {}", method);
     println!("  Items:  {}", file_info);
 
-    // Cleanup is handled by Drop on askpass
     let mut done = cleanup_done.lock().unwrap();
     *done = true;
 

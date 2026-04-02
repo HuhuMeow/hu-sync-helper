@@ -7,6 +7,8 @@ use crate::utils::shell_escape_remote;
 
 #[derive(Debug, Clone)]
 pub enum TransferDirection {
+    // NOTE: This enum is used throughout the codebase.
+    // The helper functions below are kept for potential non-dashboard usage.
     /// Local files → Remote folder
     Upload {
         local_paths: Vec<String>,
@@ -19,12 +21,13 @@ pub enum TransferDirection {
     },
 }
 
-/// Classify a selection: "has files" vs "single folder"
+#[allow(dead_code)]
 enum SelectionKind {
     SingleFolder(String),
     HasFiles(Vec<String>),
 }
 
+#[allow(dead_code)]
 fn classify_local(paths: &[String]) -> SelectionKind {
     if paths.len() == 1 {
         let p = &paths[0];
@@ -35,6 +38,7 @@ fn classify_local(paths: &[String]) -> SelectionKind {
     SelectionKind::HasFiles(paths.to_vec())
 }
 
+#[allow(dead_code)]
 fn classify_remote(
     paths: &[String],
     server: &ServerConfig,
@@ -55,8 +59,7 @@ fn classify_remote(
     Ok(SelectionKind::HasFiles(paths.to_vec()))
 }
 
-/// Determine the transfer direction based on local and remote selections.
-/// Returns None if the user needs to re-select (both sides have files).
+#[allow(dead_code)]
 pub fn determine_direction(
     local_paths: &[String],
     remote_paths: &[String],

@@ -1,198 +1,314 @@
+use anyhow::Result;
 use console::{style, Term};
+use crossterm::{
+    event::{self, Event, KeyCode, KeyEventKind},
+    terminal::{disable_raw_mode, enable_raw_mode},
+};
+use std::collections::HashSet;
 use std::path::Path;
+use unicode_width::UnicodeWidthStr;
 
 use crate::config::ServerConfig;
+use crate::ssh::{AskpassHelper, SshRunner};
 use crate::transfer::direction::TransferDirection;
+use crate::utils::{format_bytes, shell_escape_remote};
 
-/// Show a visual preview of the transfer.
-pub fn show_preview(direction: &TransferDirection, server: &ServerConfig) {
+/// Result of the interactive preview.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PreviewAction {
+    /// User pressed Enter — proceed with transfer.
+    Confirm,
+    /// User pressed Esc — go back to file selection.
+    Cancel,
+}
+
+// ── Fixed column widths ──────────────────────────────────────────────
+const SRC_COL: usize = 20;
+const ARROW_COL: usize = 10;
+const DST_COL: usize = 20;
+const TAG_COL: usize = 8;
+
+/// Check which file names already exist at the remote destination.
+fn check_existing_remote(
+    dst_path: &str,
+    file_names: &[String],
+    server: &ServerConfig,
+    askpass: &AskpassHelper,
+) -> HashSet<String> {
+    let runner = SshRunner::new(server, askpass);
+    let cmd = format!("ls -1a {} 2>/dev/null", shell_escape_remote(dst_path));
+    let output = runner.run(&cmd, false, true).ok();
+    let mut existing = HashSet::new();
+    if let Some(out) = output {
+        let remote_entries: HashSet<String> =
+            out.stdout.lines().map(|l| l.trim().to_string()).collect();
+        for name in file_names {
+            if remote_entries.contains(name) {
+                existing.insert(name.clone());
+            }
+        }
+    }
+    existing
+}
+
+/// Check which file names already exist at the local destination.
+fn check_existing_local(dst_path: &str, file_names: &[String]) -> HashSet<String> {
+    let mut existing = HashSet::new();
+    let dst = Path::new(dst_path);
+    for name in file_names {
+        if dst.join(name).exists() {
+            existing.insert(name.clone());
+        }
+    }
+    existing
+}
+
+/// Truncate a string to fit within `max_width` display columns,
+/// appending "…" if truncated.  Correctly handles CJK characters.
+fn truncate_to_width(s: &str, max_width: usize) -> String {
+    let w = UnicodeWidthStr::width(s);
+    if w <= max_width {
+        return s.to_string();
+    }
+    if max_width <= 1 {
+        return "\u{2026}".to_string();
+    }
+    let target = max_width - 1;
+    let mut cur = 0usize;
+    let mut end = 0usize;
+    for (i, ch) in s.char_indices() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if cur + cw > target {
+            break;
+        }
+        cur += cw;
+        end = i + ch.len_utf8();
+    }
+    format!("{}\u{2026}", &s[..end])
+}
+
+/// Pad a string with trailing spaces so its display width reaches `target`.
+fn pad_to_width(s: &str, target: usize) -> String {
+    let w = UnicodeWidthStr::width(s);
+    if w >= target {
+        s.to_string()
+    } else {
+        format!("{}{}", s, " ".repeat(target - w))
+    }
+}
+
+/// Compute total byte size for a set of local paths.
+fn local_total_size(paths: &[String]) -> u64 {
+    let mut total = 0u64;
+    for p in paths {
+        total += walk_size(Path::new(p));
+    }
+    total
+}
+
+fn walk_size(path: &Path) -> u64 {
+    if path.is_file() {
+        return path.metadata().map(|m| m.len()).unwrap_or(0);
+    }
+    let mut total = 0u64;
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for e in entries.flatten() {
+            let ft = e.file_type().unwrap_or_else(|_| {
+                std::fs::symlink_metadata(e.path())
+                    .unwrap()
+                    .file_type()
+            });
+            if ft.is_dir() {
+                total += walk_size(&e.path());
+            } else {
+                total += e.metadata().map(|m| m.len()).unwrap_or(0);
+            }
+        }
+    }
+    total
+}
+
+/// Show the minimalist transfer preview and wait for Enter / Esc.
+///
+/// `method_name` — e.g. "rsync", "scp", "tar | ssh"
+/// `command_display` — the full shell command string (no secrets)
+///
+/// Returns `PreviewAction::Confirm` to proceed, `PreviewAction::Cancel` to go back.
+pub fn show_preview(
+    direction: &TransferDirection,
+    server: &ServerConfig,
+    askpass: &AskpassHelper,
+    method_name: &str,
+    command_display: &str,
+) -> Result<PreviewAction> {
     let term = Term::stdout();
     let (_, term_width) = term.size();
-    let term_width = term_width as usize;
+    let line_width = (term_width as usize).min(SRC_COL + ARROW_COL + DST_COL + TAG_COL + 4);
 
-    // Determine source/dest labels and paths
-    let (src_label, dst_label, src_paths, dst_path, arrow) = match direction {
+    // ── Gather data ──────────────────────────────────────────────────
+    let (src_label, dst_label, src_paths, dst_path, arrow_str) = match direction {
         TransferDirection::Upload {
             local_paths,
             remote_dest,
-        } => (
-            "SOURCE (Local)",
-            "DESTINATION (Remote)",
-            local_paths.clone(),
-            remote_dest.clone(),
-            "\u{2500}\u{2500}\u{2500}\u{2500}\u{25ba}", // ────►
-        ),
+        } => {
+            let dst_short = Path::new(remote_dest)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| remote_dest.clone());
+            (
+                "SOURCE (Local)".to_string(),
+                format!("DESTINATION (Remote: {})", dst_short),
+                local_paths.clone(),
+                remote_dest.clone(),
+                "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{25ba}",
+            )
+        }
         TransferDirection::Download {
             remote_paths,
             local_dest,
-        } => (
-            "SOURCE (Remote)",
-            "DESTINATION (Local)",
-            remote_paths.clone(),
-            local_dest.clone(),
-            "\u{25c4}\u{2500}\u{2500}\u{2500}\u{2500}", // ◄────
-        ),
-    };
-
-    let server_info = server.display_string();
-
-    // Extract file names for display (up to 2 levels of parent)
-    let file_entries: Vec<String> = src_paths
-        .iter()
-        .map(|p| {
-            let path = Path::new(p);
-            let name = path
+        } => {
+            let dst_short = Path::new(local_dest)
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| p.clone());
-            name
+                .unwrap_or_else(|| local_dest.clone());
+            (
+                "SOURCE (Remote)".to_string(),
+                format!("DESTINATION (Local: {})", dst_short),
+                remote_paths.clone(),
+                local_dest.clone(),
+                "\u{25c4}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
+            )
+        }
+    };
+
+    let file_names: Vec<String> = src_paths
+        .iter()
+        .map(|p| {
+            Path::new(p)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| p.clone())
         })
         .collect();
 
-    // Decide layout based on terminal width
-    if term_width >= 60 {
-        print_side_by_side(src_label, dst_label, &src_paths, &dst_path, &file_entries, arrow, &server_info, term_width);
-    } else {
-        print_vertical(src_label, dst_label, &src_paths, &dst_path, &file_entries, arrow, &server_info);
-    }
-}
+    let existing = match direction {
+        TransferDirection::Upload { .. } => {
+            check_existing_remote(&dst_path, &file_names, server, askpass)
+        }
+        TransferDirection::Download { .. } => check_existing_local(&dst_path, &file_names),
+    };
 
-fn print_side_by_side(
-    src_label: &str,
-    dst_label: &str,
-    src_paths: &[String],
-    dst_path: &str,
-    file_entries: &[String],
-    arrow: &str,
-    server_info: &str,
-    term_width: usize,
-) {
-    let half = term_width.min(70) / 2;
-    let full = half * 2 + 1;
+    let has_sync = !existing.is_empty();
 
-    let border_top = format!("\u{2554}{}\u{2557}", "\u{2550}".repeat(full));
-    let title = center_text("Transfer Preview", full);
-    let title_line = format!("\u{2551}{}\u{2551}", title);
-    let mid_border = format!(
-        "\u{2560}{}\u{2566}{}\u{2563}",
-        "\u{2550}".repeat(half),
-        "\u{2550}".repeat(half)
-    );
-    let border_bottom = format!(
-        "\u{255a}{}\u{2569}{}\u{255d}",
-        "\u{2550}".repeat(half),
-        "\u{2550}".repeat(half)
-    );
+    let total_size = match direction {
+        TransferDirection::Upload { local_paths, .. } => local_total_size(local_paths),
+        TransferDirection::Download { .. } => 0,
+    };
 
-    println!("{}", border_top);
-    println!("{}", title_line);
-    println!("{}", mid_border);
+    let divider = "\u{2500}".repeat(line_width);
 
-    // Headers
+    // ── Render ───────────────────────────────────────────────────────
+    println!();
+    println!("  {}", style("TRANSFER PREVIEW").bold());
+    println!("  {}", divider);
+
+    // Column headers
+    let src_hdr = truncate_to_width(&src_label, SRC_COL);
+    let dst_hdr = truncate_to_width(&dst_label, DST_COL + TAG_COL);
     println!(
-        "\u{2551}  {}{}  \u{2551}  {}{}  \u{2551}",
-        style(src_label).bold(),
-        " ".repeat(half.saturating_sub(src_label.len() + 4)),
-        style(dst_label).bold(),
-        " ".repeat(half.saturating_sub(dst_label.len() + 4)),
+        "  {}{}{}",
+        pad_to_width(&src_hdr, SRC_COL),
+        pad_to_width("", ARROW_COL),
+        dst_hdr,
     );
+    println!();
 
-    // Blank line
-    println!(
-        "\u{2551}{}\u{2551}{}\u{2551}",
-        " ".repeat(half),
-        " ".repeat(half),
-    );
+    // File rows
+    for name in &file_names {
+        let src_cell = truncate_to_width(name, SRC_COL);
+        let dst_cell = truncate_to_width(name, DST_COL);
 
-    // Source path
-    let src_display = shorten_path(&src_paths[0], half - 4);
-    let dst_display = shorten_path(dst_path, half - 4);
+        let tag_styled = if existing.contains(name) {
+            style("[SYNC]").yellow().to_string()
+        } else {
+            style("[NEW]").green().to_string()
+        };
 
-    println!(
-        "\u{2551}  {}{}  \u{2551}  {}{}  \u{2551}",
-        style(&src_display).cyan(),
-        " ".repeat(half.saturating_sub(src_display.len() + 4)),
-        style(&dst_display).cyan(),
-        " ".repeat(half.saturating_sub(dst_display.len() + 4)),
-    );
+        let src_padded = pad_to_width(&src_cell, SRC_COL);
+        let arrow_padded = pad_to_width(arrow_str, ARROW_COL);
+        let dst_padded = pad_to_width(&dst_cell, DST_COL);
 
-    // Files with arrows
-    for name in file_entries {
-        let left = format!("    {} {}", name, arrow);
-        let right = format!("    {}  {}", name, style("[NEW]").green());
         println!(
-            "\u{2551}  {}{}  \u{2551}  {}{}  \u{2551}",
-            left,
-            " ".repeat(half.saturating_sub(left.len() + 4)),
-            right,
-            " ".repeat(half.saturating_sub(right.len() + 4)),
+            "  {}{}{}{}",
+            src_padded, arrow_padded, dst_padded, tag_styled,
         );
     }
 
-    // Blank line
+    // Bottom divider
+    println!("  {}", divider);
+
+    // Footer: total info + key hints
+    let total_str = if total_size > 0 {
+        format!(
+            "Total: {} files ({})",
+            file_names.len(),
+            format_bytes(total_size)
+        )
+    } else {
+        format!("Total: {} files", file_names.len())
+    };
+
+    let hint_col = UnicodeWidthStr::width(total_str.as_str()) + 6; // left padding for key hints
     println!(
-        "\u{2551}{}\u{2551}{}\u{2551}",
-        " ".repeat(half),
-        " ".repeat(half),
+        "  {}    {}  {}",
+        style(&total_str).dim(),
+        style("[Enter]").green().bold(),
+        style("Confirm").green(),
+    );
+    println!(
+        "  {}{}  {}",
+        " ".repeat(hint_col - 2),
+        style("[Esc]").red().bold(),
+        style("Cancel").red(),
     );
 
-    println!("{}", border_bottom);
-    println!("  Server: {}", style(server_info).cyan());
-    println!();
-}
-
-fn print_vertical(
-    src_label: &str,
-    dst_label: &str,
-    src_paths: &[String],
-    dst_path: &str,
-    file_entries: &[String],
-    arrow: &str,
-    server_info: &str,
-) {
-    println!();
-    println!("{}", style("=== Transfer Preview ===").bold());
-    println!();
-    println!("  {} {}", style(src_label).bold(), style("").dim());
-
-    for (i, path) in src_paths.iter().enumerate() {
-        let name = &file_entries[i];
-        println!("    {} {}", name, style(format!("({})", path)).dim());
+    // Overwrite warning
+    if has_sync {
+        println!();
+        println!(
+            "  {}",
+            style("Warning: Some files already exist at the destination. Proceeding will overwrite them.")
+                .yellow()
+        );
     }
 
+    // Transfer details
     println!();
-    println!("    {}", arrow);
+    println!(
+        "  Transfer method: {}",
+        style(method_name).cyan()
+    );
+    println!(
+        "  Command: {}",
+        style(command_display).dim()
+    );
     println!();
 
-    println!("  {} {}", style(dst_label).bold(), style("").dim());
-    println!("    {}", dst_path);
-    for name in file_entries {
-        println!("    {}  {}", name, style("[NEW]").green());
-    }
+    // ── Event loop: wait for Enter or Esc ────────────────────────────
+    enable_raw_mode()?;
+    let action = loop {
+        if let Event::Key(key) = event::read()? {
+            if key.kind != KeyEventKind::Press {
+                continue;
+            }
+            match key.code {
+                KeyCode::Enter => break PreviewAction::Confirm,
+                KeyCode::Esc => break PreviewAction::Cancel,
+                _ => {}
+            }
+        }
+    };
+    disable_raw_mode()?;
 
-    println!();
-    println!("  Server: {}", style(server_info).cyan());
-    println!();
-}
-
-fn center_text(text: &str, width: usize) -> String {
-    if text.len() >= width {
-        return text.to_string();
-    }
-    let padding = (width - text.len()) / 2;
-    format!(
-        "{}{}{}",
-        " ".repeat(padding),
-        text,
-        " ".repeat(width - text.len() - padding)
-    )
-}
-
-fn shorten_path(path: &str, max_len: usize) -> String {
-    if path.len() <= max_len {
-        return path.to_string();
-    }
-    // Show last max_len-3 chars with "..." prefix
-    let start = path.len() - (max_len - 3);
-    format!("...{}", &path[start..])
+    Ok(action)
 }

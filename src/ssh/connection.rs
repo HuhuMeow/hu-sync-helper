@@ -1,7 +1,9 @@
 use anyhow::{Context, Result, bail};
 use std::fs;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::config::ServerConfig;
 
@@ -13,15 +15,27 @@ pub struct CommandOutput {
     pub success: bool,
 }
 
-/// Manages the temporary askpass helper script.
+/// Result of a TCP connectivity check.
+#[derive(Debug, Clone)]
+pub enum ConnectivityResult {
+    Ok(u64),
+    Failed,
+}
+
+/// Manages the temporary askpass helper script and SSH connection multiplexing.
 pub struct AskpassHelper {
     pub path: PathBuf,
     #[allow(dead_code)]
     pub askpass_supported: bool,
+    /// Unix ControlMaster socket path (None on Windows or before enable_multiplexing)
+    control_path: Option<PathBuf>,
+    /// Server target string for cleanup ("user@host")
+    control_target: Option<String>,
+    /// Server port for cleanup
+    control_port: Option<u16>,
 }
 
 impl AskpassHelper {
-    /// Create the askpass helper script with the given password.
     pub fn new(password: &str) -> Result<Self> {
         let temp_dir = std::env::temp_dir();
         let id = uuid::Uuid::new_v4();
@@ -57,10 +71,35 @@ impl AskpassHelper {
         Ok(Self {
             path,
             askpass_supported: true,
+            control_path: None,
+            control_target: None,
+            control_port: None,
         })
     }
 
-    /// Get the SSH_ASKPASS value appropriate for the platform.
+    /// Enable SSH connection multiplexing (Unix only).
+    /// Call this after a successful connection test.
+    /// All subsequent SSH commands via SshRunner will reuse a single connection.
+    pub fn enable_multiplexing(&mut self, server: &ServerConfig) {
+        #[cfg(unix)]
+        {
+            let cp = std::env::temp_dir()
+                .join(format!("husync_ctl_{}", std::process::id()));
+            self.control_path = Some(cp);
+            self.control_target = Some(format!("{}@{}", server.username, server.host));
+            self.control_port = Some(server.port);
+        }
+        #[cfg(windows)]
+        {
+            let _ = server; // ControlMaster not supported on Windows
+        }
+    }
+
+    /// Get the control socket path (for ctrlc handler cleanup).
+    pub fn control_path(&self) -> Option<&PathBuf> {
+        self.control_path.as_ref()
+    }
+
     pub fn askpass_value(&self) -> String {
         #[cfg(windows)]
         {
@@ -82,15 +121,95 @@ impl AskpassHelper {
         cmd.env("DISPLAY", ":0");
     }
 
-    /// Clean up the askpass script file.
+    /// Apply SSH ControlMaster arguments to an ssh/scp Command.
+    pub fn apply_control_args(&self, cmd: &mut Command) {
+        if let Some(ref cp) = self.control_path {
+            cmd.arg("-o").arg(format!("ControlPath={}", cp.display()));
+            cmd.arg("-o").arg("ControlMaster=auto");
+            cmd.arg("-o").arg("ControlPersist=300");
+        }
+    }
+
+    /// Get SSH control options as a string fragment for embedding in
+    /// `-e` flags (rsync) or shell pipeline commands (tar|ssh).
+    pub fn control_opts_str(&self) -> String {
+        if let Some(ref cp) = self.control_path {
+            format!(
+                " -o ControlPath={} -o ControlMaster=auto -o ControlPersist=300",
+                cp.display()
+            )
+        } else {
+            String::new()
+        }
+    }
+
     pub fn cleanup(&self) {
         let _ = fs::remove_file(&self.path);
+    }
+
+    /// Shut down the ControlMaster connection and remove socket file.
+    fn cleanup_control_master(&self) {
+        if let (Some(ref cp), Some(ref target), Some(port)) =
+            (&self.control_path, &self.control_target, self.control_port)
+        {
+            let _ = Command::new("ssh")
+                .arg("-O").arg("exit")
+                .arg("-o").arg(format!("ControlPath={}", cp.display()))
+                .arg("-p").arg(port.to_string())
+                .arg(target)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let _ = fs::remove_file(cp);
+        }
     }
 }
 
 impl Drop for AskpassHelper {
     fn drop(&mut self) {
+        self.cleanup_control_master();
         self.cleanup();
+    }
+}
+
+/// Check SSH connectivity to a server and measure latency.
+/// Connects via TCP, then reads the SSH banner to verify it's a real SSH server.
+/// This avoids false positives from DNS hijacking / proxy virtual IPs.
+pub fn check_latency(host: &str, port: u16) -> ConnectivityResult {
+    use std::io::Read;
+
+    let addr_str = format!("{}:{}", host, port);
+    let addrs: Vec<_> = match addr_str.to_socket_addrs() {
+        Ok(a) => a.collect(),
+        Err(_) => return ConnectivityResult::Failed,
+    };
+
+    if addrs.is_empty() {
+        return ConnectivityResult::Failed;
+    }
+
+    let timeout = Duration::from_secs(3);
+    let start = Instant::now();
+
+    let mut stream = match TcpStream::connect_timeout(&addrs[0], timeout) {
+        Ok(s) => s,
+        Err(_) => return ConnectivityResult::Failed,
+    };
+
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+
+    let mut buf = [0u8; 64];
+    match stream.read(&mut buf) {
+        Ok(n) if n >= 4 => {
+            if buf[..4] == *b"SSH-" {
+                let elapsed = start.elapsed().as_millis() as u64;
+                ConnectivityResult::Ok(elapsed)
+            } else {
+                ConnectivityResult::Failed
+            }
+        }
+        _ => ConnectivityResult::Failed,
     }
 }
 
@@ -106,10 +225,6 @@ impl<'a> SshRunner<'a> {
     }
 
     /// Execute an SSH command.
-    ///
-    /// - `remote_cmd`: the command to run on the remote server
-    /// - `interactive_tty`: if true, allocates a TTY (-t) and inherits stdio
-    /// - `capture_output`: if true, captures stdout/stderr instead of inheriting
     pub fn run(
         &self,
         remote_cmd: &str,
@@ -118,21 +233,16 @@ impl<'a> SshRunner<'a> {
     ) -> Result<CommandOutput> {
         let mut cmd = Command::new("ssh");
 
-        // Apply askpass env vars
         self.askpass.apply_env(&mut cmd);
+        self.askpass.apply_control_args(&mut cmd);
 
-        // Port
         cmd.arg("-p").arg(self.server.port.to_string());
 
-        // TTY allocation
         if interactive_tty {
             cmd.arg("-t");
         }
 
-        // User@host
         cmd.arg(format!("{}@{}", self.server.username, self.server.host));
-
-        // Remote command
         cmd.arg(remote_cmd);
 
         if capture_output {
@@ -161,18 +271,13 @@ impl<'a> SshRunner<'a> {
             })
         }
     }
-
 }
 
 /// Perform the initial SSH connection test (Step 3c).
-/// Phase 1: Host key checking (interactive, no askpass)
-/// Phase 2: Authenticated connection with askpass
 pub fn test_connection(server: &ServerConfig, askpass: &AskpassHelper) -> Result<()> {
     let target = format!("{}@{}", server.username, server.host);
 
-    // Phase 1: Host key checking (interactive)
-    // We disable password auth so it only checks the host key (and potentially SSH keys).
-    // If the host is unknown, SSH will prompt the user (via inherited stdin).
+    // Phase 1: Host key checking (interactive, password disabled)
     println!("Checking host key...");
     let mut phase1 = Command::new("ssh");
     phase1
@@ -188,19 +293,16 @@ pub fn test_connection(server: &ServerConfig, askpass: &AskpassHelper) -> Result
 
     let status1 = phase1.status().context("Failed to execute SSH for host key check")?;
 
-    // If phase 1 succeeded with key auth, we could skip phase 2,
-    // but we still test askpass to be sure.
     if status1.success() {
         println!("Host key verified (key-based auth available).");
     }
-    // "Permission denied" is expected here — means host key is fine.
 
     // Phase 2: Authenticated connection with askpass
     println!("Authenticating...");
     let mut phase2 = Command::new("ssh");
     askpass.apply_env(&mut phase2);
     phase2
-        .arg("-o").arg("StrictHostKeyChecking=ask")
+        .arg("-o").arg("StrictHostKeyChecking=yes")
         .arg("-p").arg(server.port.to_string())
         .arg(&target)
         .arg("echo husync-connected");
@@ -210,22 +312,44 @@ pub fn test_connection(server: &ServerConfig, askpass: &AskpassHelper) -> Result
 
     let output2 = phase2.output().context("Failed to execute SSH authentication")?;
     let stdout = String::from_utf8_lossy(&output2.stdout);
+    let stderr = String::from_utf8_lossy(&output2.stderr);
 
     if stdout.contains("husync-connected") {
         println!(
             "{}",
             console::style("Connected successfully!").green()
         );
-        Ok(())
-    } else {
-        let stderr = String::from_utf8_lossy(&output2.stderr);
+        return Ok(());
+    }
+
+    let stderr_lower = stderr.to_lowercase();
+    if stderr_lower.contains("permission denied") {
         bail!(
-            "SSH connection failed.\n\
-             Please check:\n  \
-             - Hostname/IP: {}\n  \
-             - Port: {}\n  \
-             - Username: {}\n  \
-             - Password\n\n\
+            "\u{2717} Authentication failed: Permission denied.\n  \
+             Please check your password and try again."
+        );
+    } else if stderr_lower.contains("connection refused") {
+        bail!(
+            "\u{2717} Connection refused by {}:{}.\n  \
+             Please check the hostname and port.",
+            server.host, server.port
+        );
+    } else if stderr_lower.contains("connection timed out") || stderr_lower.contains("timed out") {
+        bail!(
+            "\u{2717} Connection timed out to {}:{}.\n  \
+             The server may be unreachable.",
+            server.host, server.port
+        );
+    } else if stderr_lower.contains("no route to host") {
+        bail!(
+            "\u{2717} No route to host {}:{}.\n  \
+             Please check your network and server address.",
+            server.host, server.port
+        );
+    } else {
+        bail!(
+            "\u{2717} SSH connection failed.\n  \
+             Host: {}:{}\n  User: {}\n  \
              SSH error: {}",
             server.host,
             server.port,
