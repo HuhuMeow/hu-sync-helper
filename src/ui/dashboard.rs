@@ -253,19 +253,19 @@ pub fn run_dashboard(
                         state.last_panel = Panel::Remote;
                     }
                 },
-                KeyCode::Left => {
+                KeyCode::Left | KeyCode::Char('h') => {
                     if let Focus::Panel(_) = state.focus {
                         state.focus = Focus::Panel(Panel::Local);
                         state.last_panel = Panel::Local;
                     }
                 }
-                KeyCode::Right => {
+                KeyCode::Right | KeyCode::Char('l') => {
                     if let Focus::Panel(_) = state.focus {
                         state.focus = Focus::Panel(Panel::Remote);
                         state.last_panel = Panel::Remote;
                     }
                 }
-                KeyCode::Up => {
+                KeyCode::Up | KeyCode::Char('k') => {
                     if let Focus::Direction = state.focus {
                         if state.dir_cursor > 0 {
                             state.dir_cursor = 0;
@@ -275,7 +275,7 @@ pub fn run_dashboard(
                         }
                     }
                 }
-                KeyCode::Down => match state.focus {
+                KeyCode::Down | KeyCode::Char('j') => match state.focus {
                     Focus::Panel(_) => {
                         if state.upload_enabled || state.download_enabled {
                             state.focus = Focus::Direction;
@@ -588,7 +588,7 @@ fn draw_tips(f: &mut ratatui::Frame, area: Rect) {
     let dim = Style::default().fg(Color::DarkGray);
     let lines = vec![
         Line::from(Span::styled(
-            "  Navigation:  \u{2190}\u{2192} or Tab to switch panels, \u{2191}\u{2193} to direction area",
+            "  Navigation:  \u{2190}\u{2192}/hl or Tab to switch panels, \u{2191}\u{2193}/jk to direction area",
             dim,
         )),
         Line::from(Span::styled(
