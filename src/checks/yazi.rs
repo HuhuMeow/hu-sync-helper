@@ -15,14 +15,14 @@ pub fn check_local_yazi() -> Result<()> {
     eprintln!("Install yazi:");
     eprintln!("  macOS:      brew install yazi");
     eprintln!("  Linux:");
-    eprintln!("    apt:      sudo apt install yazi");
+    eprintln!("    apt:      Currently not supported...");
     eprintln!("    dnf:      sudo dnf install yazi");
     eprintln!("    pacman:   sudo pacman -S yazi");
     eprintln!("  Windows:    scoop install yazi  OR  winget install yazi");
     eprintln!();
     eprintln!(
         "  {}",
-        style("If you're on Ubuntu, just run: sudo apt install yazi").green()
+        style("If you're on Ubuntu, try: sudo snap install yazi --classic").green()
     );
     eprintln!();
     eprintln!("  For more options, see: https://yazi-rs.github.io/docs/installation");
@@ -50,14 +50,14 @@ pub fn check_remote_yazi(
         server.display_string()
     );
     eprintln!();
-    eprintln!("Install yazi on the server:");
-    eprintln!("  apt:      sudo apt install yazi");
+    eprintln!("To install yazi on the server:");
+    eprintln!("  apt:      Currently not supported...");
     eprintln!("  dnf:      sudo dnf install yazi");
     eprintln!("  pacman:   sudo pacman -S yazi");
     eprintln!();
     eprintln!(
         "  {}",
-        style("If the server runs Ubuntu, just run: sudo apt install yazi").green()
+        style("If the server runs Ubuntu, try: sudo snap install yazi --classic").green()
     );
     eprintln!();
     eprintln!("  For more options, see: https://yazi-rs.github.io/docs/installation");
