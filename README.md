@@ -65,7 +65,7 @@ husync
 |---|---|
 | 单个文件 (Single file) | `scp` |
 | 目录/多个文件 (支持 rsync) | `rsync` |
-| 目录/多个文件 (不支持 rsync) | `tar | ssh` |
+| 目录/多个文件 (不支持 rsync) | `tar ｜ ssh` |
 
 ---
 
