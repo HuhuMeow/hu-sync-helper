@@ -170,13 +170,14 @@ impl<'a> SshRunner<'a> {
 pub fn test_connection(server: &ServerConfig, askpass: &AskpassHelper) -> Result<()> {
     let target = format!("{}@{}", server.username, server.host);
 
-    // Phase 1: Host key checking with BatchMode
-    // This will succeed if host is known + key auth, show host key prompt if new,
-    // or fail with "Permission denied" if host is known but no key auth (expected).
+    // Phase 1: Host key checking (interactive)
+    // We disable password auth so it only checks the host key (and potentially SSH keys).
+    // If the host is unknown, SSH will prompt the user (via inherited stdin).
     println!("Checking host key...");
     let mut phase1 = Command::new("ssh");
     phase1
-        .arg("-o").arg("BatchMode=yes")
+        .arg("-o").arg("PasswordAuthentication=no")
+        .arg("-o").arg("KbdInteractiveAuthentication=no")
         .arg("-o").arg("StrictHostKeyChecking=ask")
         .arg("-p").arg(server.port.to_string())
         .arg(&target)
