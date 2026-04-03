@@ -43,7 +43,7 @@ impl AskpassHelper {
         #[cfg(unix)]
         let path = temp_dir.join(format!("husync_askpass_{}.sh", id));
         #[cfg(windows)]
-        let path = temp_dir.join(format!("husync_askpass_{}.ps1", id));
+        let path = temp_dir.join(format!("husync_askpass_{}.bat", id));
 
         #[cfg(unix)]
         {
@@ -62,8 +62,15 @@ impl AskpassHelper {
 
         #[cfg(windows)]
         {
-            let escaped_pw = password.replace('\'', "''");
-            let content = format!("Write-Host '{}'\n", escaped_pw);
+            // Batch escaping: ^ is the escape character for special chars in cmd.exe
+            let escaped_pw = password
+                .replace('^', "^^")
+                .replace('&', "^&")
+                .replace('|', "^|")
+                .replace('<', "^<")
+                .replace('>', "^>")
+                .replace('%', "%%");
+            let content = format!("@echo off\r\necho {}\r\n", escaped_pw);
             fs::write(&path, content)
                 .with_context(|| "Failed to write askpass script")?;
         }
@@ -103,10 +110,7 @@ impl AskpassHelper {
     pub fn askpass_value(&self) -> String {
         #[cfg(windows)]
         {
-            format!(
-                "powershell -ExecutionPolicy Bypass -File {}",
-                self.path.display()
-            )
+            format!("\"{}\"", self.path.display())
         }
         #[cfg(not(windows))]
         {

@@ -28,11 +28,13 @@
 
 目前你可以通过 Rust 的包管理器 `cargo` 直接从源码安装：
 
-如果没装 `cargo` , 可以执行
 ```bash
+# Linux / MacOS 安装
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 # 上面指令执行完后记得重启终端
 rustup update
+
+# 如果是 Windows，访问 https://rustup.rs/ 下载并运行 rustup‑init.exe
 ```
 
 ```bash
@@ -80,7 +82,7 @@ husync
 
 - **macOS** - 完整支持。
 - **Linux** - 完整支持。
-- **Windows** - 需要在 PowerShell 环境下运行；默认使用 `tar | ssh` 模式。
+- **Windows** - 需要**在 PowerShell 环境下运行**；默认使用 `tar | ssh` 模式。
 
 ---
 

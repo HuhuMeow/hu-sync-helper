@@ -8,6 +8,15 @@ use crate::transfer::direction::TransferDirection;
 use crate::transfer::router::TransferMethod;
 use crate::utils::{shell_escape_remote, shell_escape_local};
 
+/// Ensure a directory path ends with '/'.
+fn ensure_trailing_slash(path: &str) -> String {
+    if path.ends_with('/') {
+        path.to_string()
+    } else {
+        format!("{}/", path)
+    }
+}
+
 fn apply_askpass_env(cmd: &mut Command, askpass: &AskpassHelper) {
     askpass.apply_env(cmd);
 }
@@ -30,11 +39,13 @@ pub fn build_command_display(
         }
         (TransferDirection::Upload { local_paths, remote_dest }, TransferMethod::Rsync) => {
             let srcs = local_paths.join(" ");
-            format!("rsync -avz --progress -e \"ssh -p {}\" {} {}:{}", port, srcs, target, remote_dest)
+            let dest = ensure_trailing_slash(remote_dest);
+            format!("rsync -avz --progress -e \"ssh -p {}\" {} {}:{}", port, srcs, target, dest)
         }
         (TransferDirection::Download { remote_paths, local_dest }, TransferMethod::Rsync) => {
             let srcs: Vec<String> = remote_paths.iter().map(|p| format!("{}:{}", target, p)).collect();
-            format!("rsync -avz --progress -e \"ssh -p {}\" {} {}", port, srcs.join(" "), local_dest)
+            let dest = ensure_trailing_slash(local_dest);
+            format!("rsync -avz --progress -e \"ssh -p {}\" {} {}", port, srcs.join(" "), dest)
         }
         (TransferDirection::Upload { local_paths, remote_dest }, TransferMethod::TarSsh) => {
             let src = &local_paths[0];
@@ -89,7 +100,8 @@ pub fn execute_transfer(
             for p in local_paths {
                 cmd.arg(p);
             }
-            cmd.arg(format!("{}:{}", target, shell_escape_remote(remote_dest)));
+            let dest = ensure_trailing_slash(remote_dest);
+            cmd.arg(format!("{}:{}", target, shell_escape_remote(&dest)));
             run_inherited(cmd, "rsync")
         }
         (TransferDirection::Download { remote_paths, local_dest }, TransferMethod::Rsync) => {
@@ -101,7 +113,8 @@ pub fn execute_transfer(
             for p in remote_paths {
                 cmd.arg(format!("{}:{}", target, shell_escape_remote(p)));
             }
-            cmd.arg(local_dest);
+            let dest = ensure_trailing_slash(local_dest);
+            cmd.arg(&dest);
             run_inherited(cmd, "rsync")
         }
         (TransferDirection::Upload { local_paths, remote_dest }, TransferMethod::TarSsh) => {
