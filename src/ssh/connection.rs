@@ -282,6 +282,8 @@ pub fn test_connection(server: &ServerConfig, askpass: &AskpassHelper) -> Result
     let target = format!("{}@{}", server.username, server.host);
 
     // Phase 1: Host key checking (interactive, password disabled)
+    // stderr is piped to filter out expected "Permission denied" from no-password mode.
+    // Host key prompts still work via /dev/tty on Unix.
     println!("Checking host key...");
     let mut phase1 = Command::new("ssh");
     phase1
@@ -292,12 +294,33 @@ pub fn test_connection(server: &ServerConfig, askpass: &AskpassHelper) -> Result
         .arg(&target)
         .arg("echo husync-hostcheck");
     phase1.stdin(Stdio::inherit());
-    phase1.stdout(Stdio::inherit());
-    phase1.stderr(Stdio::inherit());
+    phase1.stdout(Stdio::piped());
+    phase1.stderr(Stdio::piped());
 
-    let status1 = phase1.status().context("Failed to execute SSH for host key check")?;
+    let output1 = phase1.output().context("Failed to execute SSH for host key check")?;
+    let stderr1 = String::from_utf8_lossy(&output1.stderr);
 
-    if status1.success() {
+    // Show stderr lines that are NOT about expected auth denial (e.g., host key warnings)
+    for line in stderr1.lines() {
+        let lower = line.to_lowercase();
+        if !lower.contains("permission denied") && !line.trim().is_empty() {
+            eprintln!("{}", line);
+        }
+    }
+
+    // If phase 1 failed due to host key rejection (user said "no"), abort early
+    if !output1.status.success() {
+        let stderr_lower = stderr1.to_lowercase();
+        if stderr_lower.contains("host key verification failed") {
+            bail!(
+                "\u{2717} Host key verification failed.\n  \
+                 The server's host key was rejected. Please check your known_hosts."
+            );
+        }
+        // "Permission denied" here is expected — no key-based auth, that's fine
+    }
+
+    if output1.status.success() {
         println!("Host key verified (key-based auth available).");
     }
 

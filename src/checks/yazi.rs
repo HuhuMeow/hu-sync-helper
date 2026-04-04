@@ -50,17 +50,20 @@ pub fn check_remote_yazi(
         server.display_string()
     );
     eprintln!();
-    eprintln!("To install yazi on the server:");
-    eprintln!("  apt:      Currently not supported...");
+    eprintln!("To install yazi, SSH into the server and run one of:");
     eprintln!("  dnf:      sudo dnf install yazi");
     eprintln!("  pacman:   sudo pacman -S yazi");
+    eprintln!("  Ubuntu:   sudo snap install yazi --classic");
+    eprintln!();
+    eprintln!("  For more options, see: https://yazi-rs.github.io/docs/installation");
     eprintln!();
     eprintln!(
         "  {}",
-        style("If the server runs Ubuntu, try: sudo snap install yazi --classic").green()
+        style(format!(
+            "Quick connect:  ssh -p {} {}@{}",
+            server.port, server.username, server.host
+        )).cyan()
     );
-    eprintln!();
-    eprintln!("  For more options, see: https://yazi-rs.github.io/docs/installation");
     eprintln!();
     eprintln!("After installing yazi on the server, run 'husync' again.");
 
