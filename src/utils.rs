@@ -1,9 +1,33 @@
 /// Escape a remote path for use inside an SSH command string.
 /// Wraps in single quotes and escapes any embedded single quotes.
+/// This is for contexts where the path goes through a remote shell (ssh, rsync -e, tar|ssh).
 pub fn shell_escape_remote(path: &str) -> String {
     // Replace ' with '\'' (end quote, escaped quote, start quote)
     let escaped = path.replace('\'', "'\\''");
     format!("'{}'", escaped)
+}
+
+/// Escape a remote path for scp's remote argument (user@host:PATH).
+///
+/// On Unix, scp passes the remote path through the remote shell, so we
+/// use the same single-quote escaping.
+///
+/// On Windows, OpenSSH's scp.exe does NOT pass the path through a remote
+/// shell — it sends it verbatim via the SCP protocol. Single quotes become
+/// part of the literal filename. Use double quotes for paths with spaces.
+pub fn scp_escape_remote(path: &str) -> String {
+    #[cfg(unix)]
+    {
+        shell_escape_remote(path)
+    }
+    #[cfg(windows)]
+    {
+        if path.contains(' ') {
+            format!("\"{}\"", path)
+        } else {
+            path.to_string()
+        }
+    }
 }
 
 /// Escape a local path for use inside a shell string (e.g., tar | ssh pipelines).

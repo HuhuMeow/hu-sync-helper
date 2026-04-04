@@ -6,7 +6,7 @@ use crate::config::ServerConfig;
 use crate::ssh::AskpassHelper;
 use crate::transfer::direction::TransferDirection;
 use crate::transfer::router::TransferMethod;
-use crate::utils::{shell_escape_remote, shell_escape_local};
+use crate::utils::{shell_escape_remote, shell_escape_local, scp_escape_remote};
 
 /// Ensure a directory path ends with '/'.
 fn ensure_trailing_slash(path: &str) -> String {
@@ -79,7 +79,7 @@ pub fn execute_transfer(
             askpass.apply_control_args(&mut cmd);
             cmd.arg("-P").arg(&port);
             cmd.arg(&local_paths[0]);
-            cmd.arg(format!("{}:{}", target, shell_escape_remote(remote_dest)));
+            cmd.arg(format!("{}:{}", target, scp_escape_remote(remote_dest)));
             run_inherited(cmd, "scp")
         }
         (TransferDirection::Download { remote_paths, local_dest }, TransferMethod::Scp) => {
@@ -87,7 +87,7 @@ pub fn execute_transfer(
             apply_askpass_env(&mut cmd, askpass);
             askpass.apply_control_args(&mut cmd);
             cmd.arg("-P").arg(&port);
-            cmd.arg(format!("{}:{}", target, shell_escape_remote(&remote_paths[0])));
+            cmd.arg(format!("{}:{}", target, scp_escape_remote(&remote_paths[0])));
             cmd.arg(local_dest);
             run_inherited(cmd, "scp")
         }
