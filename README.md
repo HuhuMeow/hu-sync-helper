@@ -6,17 +6,19 @@
 
 你不再需要手动输入复杂的路径、端口和认证参数，一切通过可视化的 [yazi](https://github.com/sxyazi/yazi) 界面交互完成。
 
+`husync` 要求预先装好 `ssh` （绝大多数操作系统出厂自带）和 `yazi`（本地系统和远程服务器都要装好）。可以安装 `rsync` 以获得更高效的目录传输，如果未安装，程序会自动回退到 `scp -r` 或 `tar | ssh` 模式。
+
 ---
 
-## 🛠️ 前置要求 (Prerequisites)
+## 📦 安装 (Installation)
 
-在运行 `husync` 之前，请确保满足以下条件:
+仅需三步即可完成安装
 
-1.  **安装 Yazi**：本地系统和远程服务器都必须安装好 **[yazi](https://yazi-rs.github.io/docs/installation)**。
-2.  **SSH 客户端**：确保 `ssh` 已经在你的系统 `PATH` 中。
-3.  **rsync (可选)**：在 Linux/macOS 上推荐安装 `rsync` 以获得更高效的目录传输；如果未安装，程序会自动回退到 `tar | ssh` 模式。
+### 1. 安装 yazi
+在运行 `husync` 之前，本地系统和远程服务器都必须安装好 **[yazi](https://yazi-rs.github.io/docs/installation)**。
 
-### 各平台安装 Yazi 示例：
+
+#### 各平台安装 Yazi 示例：
 - **macOS**: `brew install yazi`
 - **Linux (Ubuntu)**: `sudo snap install yazi --classic`
 - **Windows**: `scoop install yazi` 或 `winget install yazi`
@@ -25,11 +27,10 @@
 
 ---
 
-## 📦 安装 (Installation)
 
-目前你可以通过 Rust 的包管理器 `cargo` 直接从源码安装：
+目前你可以通过 Rust 的包管理器 `cargo` 直接从源码安装 `hu-sync-helper` ：
 
-### 安装 `cargo`
+### 2. 安装 `cargo`
 
 ```bash
 # Linux / MacOS 安装
@@ -39,7 +40,7 @@ rustup update
 
 # 如果是 Windows，访问 https://rustup.rs/ 下载并运行 rustup‑init.exe
 ```
-### 安装 `hu-sync-helper`
+### 3. 安装 `hu-sync-helper`
 ```bash
 # 从 Github 源码编译并安装
 cargo install --git https://github.com/HuhuMeow/hu-sync-helper.git --force
@@ -76,7 +77,7 @@ husync
 |---|---|
 | 单个文件 (Single file) | `scp` |
 | 目录/多个文件 (支持 rsync) | `rsync` |
-| 目录/多个文件 (不支持 rsync) | `tar ｜ ssh` |
+| 目录/多个文件 (不支持 rsync) | `tar ｜ ssh` / `scp -r` |
 
 ---
 
@@ -84,7 +85,7 @@ husync
 
 - **macOS** - 完整支持。
 - **Linux** - 完整支持。
-- **Windows** - 需要**在 PowerShell 环境下运行**；默认使用 `tar | ssh` 模式。
+- **Windows** - 需要**在 PowerShell 环境下运行**；不稳定。
 
 ---
 
