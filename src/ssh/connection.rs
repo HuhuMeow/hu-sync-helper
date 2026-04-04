@@ -119,21 +119,10 @@ impl AskpassHelper {
     }
 
     /// Apply askpass environment variables to a Command.
-    /// Use `interactive = false` for normal commands.
-    /// Use `interactive = true` for TTY sessions (e.g., yazi) — this avoids
-    /// setting SSH_ASKPASS_REQUIRE=force, which would prevent SSH from
-    /// properly allocating a terminal for the interactive program.
     pub fn apply_env(&self, cmd: &mut Command) {
-        self.apply_env_ex(cmd, false);
-    }
-
-    /// Apply askpass env with control over interactive mode.
-    pub fn apply_env_ex(&self, cmd: &mut Command, interactive: bool) {
         cmd.env("SSH_ASKPASS", self.askpass_value());
+        cmd.env("SSH_ASKPASS_REQUIRE", "force");
         cmd.env("DISPLAY", ":0");
-        if !interactive {
-            cmd.env("SSH_ASKPASS_REQUIRE", "force");
-        }
     }
 
     /// Apply SSH ControlMaster arguments to an ssh/scp Command.
@@ -248,13 +237,15 @@ impl<'a> SshRunner<'a> {
     ) -> Result<CommandOutput> {
         let mut cmd = Command::new("ssh");
 
-        self.askpass.apply_env_ex(&mut cmd, interactive_tty);
+        self.askpass.apply_env(&mut cmd);
         self.askpass.apply_control_args(&mut cmd);
 
         cmd.arg("-p").arg(self.server.port.to_string());
 
         if interactive_tty {
-            cmd.arg("-t");
+            // -tt forces PTY allocation even when SSH_ASKPASS_REQUIRE=force
+            // is set (which makes SSH think there's no local terminal).
+            cmd.arg("-tt");
         }
 
         cmd.arg(format!("{}@{}", self.server.username, self.server.host));

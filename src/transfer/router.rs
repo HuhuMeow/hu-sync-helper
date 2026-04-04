@@ -1,8 +1,11 @@
 use std::fmt;
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub enum TransferMethod {
     Scp,
+    /// scp -r for directories (used on Windows when rsync is unavailable)
+    ScpRecursive,
     Rsync,
     TarSsh,
 }
@@ -11,6 +14,7 @@ impl fmt::Display for TransferMethod {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             TransferMethod::Scp => write!(f, "scp"),
+            TransferMethod::ScpRecursive => write!(f, "scp -r"),
             TransferMethod::Rsync => write!(f, "rsync"),
             TransferMethod::TarSsh => write!(f, "tar | ssh"),
         }
@@ -25,10 +29,14 @@ pub fn pick_method(paths: &[String], is_single_file: bool) -> TransferMethod {
 
     // Check for rsync availability
     if which::which("rsync").is_ok() {
-        TransferMethod::Rsync
-    } else {
-        TransferMethod::TarSsh
+        return TransferMethod::Rsync;
     }
+
+    // Fallback: tar|ssh on Unix, scp -r on Windows (Windows tar ↔ Linux tar is incompatible)
+    #[cfg(unix)]
+    { TransferMethod::TarSsh }
+    #[cfg(windows)]
+    { TransferMethod::ScpRecursive }
 }
 
 /// Check if a list of local paths represents a single file (not a directory).
