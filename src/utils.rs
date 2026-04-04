@@ -9,24 +9,17 @@ pub fn shell_escape_remote(path: &str) -> String {
 
 /// Escape a remote path for scp's remote argument (user@host:PATH).
 ///
-/// On Unix, scp passes the remote path through the remote shell, so we
-/// use the same single-quote escaping.
+/// Modern OpenSSH (>= 9.0) uses the SFTP protocol for scp by default,
+/// so the remote path is NOT passed through a remote shell.  Single quotes
+/// would be treated as literal characters and break the path.
 ///
-/// On Windows, OpenSSH's scp.exe does NOT pass the path through a remote
-/// shell — it sends it verbatim via the SCP protocol. Single quotes become
-/// part of the literal filename. Use double quotes for paths with spaces.
+/// We only add double quotes when the path contains spaces (needed by the
+/// SFTP subsystem to handle them correctly).
 pub fn scp_escape_remote(path: &str) -> String {
-    #[cfg(unix)]
-    {
-        shell_escape_remote(path)
-    }
-    #[cfg(windows)]
-    {
-        if path.contains(' ') {
-            format!("\"{}\"", path)
-        } else {
-            path.to_string()
-        }
+    if path.contains(' ') {
+        format!("\"{}\"", path)
+    } else {
+        path.to_string()
     }
 }
 
