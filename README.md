@@ -1,8 +1,8 @@
 # hu-sync-helper (husync)
 
-`husync` 是一个轻量级的跨平台文件传输辅助工具，旨在简化本地与远程服务器（SSH）之间繁琐的文件同步操作。
+`husync` 是一个是一个**交互式命令行指令生成器**，旨在简化本地与远程服务器（SSH）之间的文件同步操作。
 
-本软件的本质是一个**交互式命令行指令生成器**。它通过直观的 UI 引导你完成服务器选择、路径浏览和传输方向确认，最后为你生成并执行最优的底层传输指令（如 `scp` 或 `rsync`）。
+它通过直观的 UI 引导你完成服务器选择、路径浏览和传输方向确认，最后为你生成并执行最优的底层传输指令（如 `scp` 或 `rsync`）。
 
 你不再需要手动输入复杂的路径、端口和认证参数，一切通过可视化的 [yazi](https://github.com/sxyazi/yazi) 界面交互完成。
 
@@ -21,7 +21,7 @@
 #### 各平台安装 Yazi 示例：
 - **macOS**: `brew install yazi`
 - **Linux (Ubuntu)**: `sudo snap install yazi --classic`
-- **Windows**: `scoop install yazi` 或 `winget install yazi`
+- **Windows**: `winget install yazi` 或 `scoop install yazi` (`winget` 是 Windows 11 预装的组件)
 
 其它平台/其它安装方式请见官方文档 [如何安装yazi](https://yazi-rs.github.io/docs/installation)
 
